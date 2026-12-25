@@ -1718,7 +1718,6 @@ struct GlimmerEngine::Impl {
     }
 
     void restore(const ParkedConversation& p) {
-        const double t0 = now_sec();
         GLIMMER_CUDA_CHECK(cudaSetDevice(0));
         GLIMMER_CUDA_CHECK(cudaStreamSynchronize(ws[0].stream));
         const uint8_t* at = p.rows.get();
@@ -1726,14 +1725,14 @@ struct GlimmerEngine::Impl {
             GLIMMER_CUDA_CHECK(cudaMemcpy(block, at, n, cudaMemcpyDefault));
             at += n;
         });
+        // Pageable H2D copies can return after staging. The non-blocking workspace stream won't wait for the default stream.
+        GLIMMER_CUDA_CHECK(cudaStreamSynchronize(nullptr));
         cached_prompt = p.ids;
         target_swa_oldest = p.swa_oldest;
         draft_kv_oldest = p.df_oldest;
         draft_kv_valid_from = p.df_valid_from;
         kv_valid_end = static_cast<int>(cached_prompt.size());
         kv_corrupted = false;
-        std::fprintf(stderr, "[glimmer] conversation cache: restored %zu tokens in %.1f ms; parked=%zu bytes=%zu\n",
-                     cached_prompt.size(), (now_sec() - t0) * 1000.0, parked.size(), parked_bytes);
     }
 
     // Before a prompt is matched against the live conversation: the one it continues comes back to the card, the one that has to go
@@ -1763,11 +1762,14 @@ struct GlimmerEngine::Impl {
         parked_bytes -= next.bytes;
         parked.erase(best);
         park_live(next.bytes);    // next still owns its host copy until restore finishes
+        const double t0 = now_sec();
         restore(next);
         if (!goes_on(held, next.ids) && parked_bytes + next.bytes <= parking_budget()) {   // only its start is shared: keep it too
             parked_bytes += next.bytes;
             parked.push_front(std::move(next));
         }
+        std::fprintf(stderr, "[glimmer] conversation cache: restored %zu tokens in %.1f ms; parked=%zu bytes=%zu\n",
+                     cached_prompt.size(), (now_sec() - t0) * 1000.0, parked.size(), parked_bytes);
     }
 
     bool allow_tc16(const DeviceWorkspace& w) const noexcept {

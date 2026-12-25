@@ -1345,7 +1345,7 @@ static void test_conversation_cache(const TempDir& tmp) {
     ts.n_kv = 2;
     ts.head_dim = 128;
     ts.vocab = 64;
-    ts.sw_win = 16;
+    ts.sw_win = 2048;   // With a 256-token chunk, the target and draft rings hold 2304 and 2080 rows.
     ts.mat_type = 12; // Q4_K
     SynthDraftSpec ds;
     ds.n_embd = 6656;
@@ -1354,7 +1354,7 @@ static void test_conversation_cache(const TempDir& tmp) {
     ds.n_kv = 2;
     ds.head_dim = 128;
     ds.vocab = 64;
-    ds.sw_win = 16;
+    ds.sw_win = ts.sw_win;
     const auto tgt_path = tmp.path / "target_conv.gguf";
     const auto dft_path = tmp.path / "draft_conv.gguf";
     write_synthetic_target_gguf(tgt_path, ts);
@@ -1423,7 +1423,9 @@ static void test_conversation_cache(const TempDir& tmp) {
             GlimmerEngine eng(opt);
             CHECK_EQ(eng.runtime_info().conversation_cache_mib, 512, "Conversation cache must be on");
             (void)eng.generate(a, 8, greedy, true, st);
+            CHECK_TRUE(eng.impl_->target_swa_oldest > 0 && eng.impl_->draft_kv_oldest > 0, "A must wrap both rings");
             (void)eng.generate(b, 8, greedy, true, st);
+            CHECK_TRUE(eng.impl_->target_swa_oldest == 0 && eng.impl_->draft_kv_oldest == 0, "B must fit in both rings");
             const auto got_a = eng.generate(a2, 8, greedy, true, st);
             CHECK_TRUE(st.cached_tokens >= static_cast<int>(a.size()), "A parked conversation must come back whole");
             CHECK_TRUE(got_a == want_a, "A restored conversation must go on as if it had stayed (wrapped rings)");
@@ -1438,8 +1440,8 @@ static void test_conversation_cache(const TempDir& tmp) {
         }
 
         if (kv == KvMode::Q4_1) {
-            // A (~2.0 MiB) and B (~1.6 MiB) each fit, but B cannot be parked while A is being restored.
-            opt.conversation_cache_mib = 3;
+            // A (~12 MiB) and B (~8 MiB) each fit, but B cannot be parked while A is being restored.
+            opt.conversation_cache_mib = 16;
             GlimmerEngine eng(opt);
             (void)eng.generate(a, 8, greedy, true, st);
             (void)eng.generate(b, 8, greedy, true, st);
